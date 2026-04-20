@@ -3,7 +3,8 @@
 
 #include <QMainWindow>
 #include <QTimer>
-#include <QFileSystemWatcher>
+#include <QThread>
+#include "fileworker.h"
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; }
@@ -23,25 +24,27 @@ private slots:
     void on_start_clicked();
     void on_stop_clicked();
     void onTimer();
-    void updateProgress(qint64 current, qint64 total);
+    void onProgress(qint64 current, qint64 total);
+    void onStatus(const QString &message);
+    void onFileFinished(const QString &fileName, bool success);
+    void onAllFinished();
 
 private:
     Ui::MainWindow *ui;
-    QTimer *t1;
-    QTimer *t2;
-    QString m1;
-    QString m2;
-    bool d1;
-    bool d2;
-    int c1;
-    quint64 v1;
-    bool r1;
-    bool r2;
-    int p1;
-
-    void processFile(const QString &path);
-    QString makeName(const QString &orig);
-    void xorFile(const QString &in, const QString &out);
+    QTimer *m_timer;
+    QThread *m_workerThread;
+    FileWorker *m_worker;
+    QString m_inputDir;
+    QString m_outputDir;
+    QString m_mask;
+    bool m_deleteInput;
+    bool m_overwrite;
+    bool m_renameMode;
+    bool m_timerMode;
+    quint64 m_xorValue;
+    int m_period;
+    int m_filesProcessed;
+    int m_totalFiles;
 };
 
 #endif
