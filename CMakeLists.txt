@@ -9,6 +9,8 @@ qt_add_executable(test_task
     main.cpp
     mainwindow.cpp
     mainwindow.h
+    fileworker.cpp
+    fileworker.h
 )
 
 target_link_libraries(test_task Qt6::Core Qt6::Widgets)
