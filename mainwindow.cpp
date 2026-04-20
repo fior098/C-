@@ -2,11 +2,8 @@
 #include "ui_mainwindow.h"
 #include <QFileDialog>
 #include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QMessageBox>
-#include <QProgressBar>
-#include <QLabel>
+#include <QPushButton>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -14,72 +11,78 @@ MainWindow::MainWindow(QWidget *parent)
 {
     ui->setupUi(this);
 
-    t1 = new QTimer(this);
-    t2 = new QTimer(this);
-
-    c1 = 0;
-    p1 = 0;
+    m_timer = new QTimer(this);
+    m_workerThread = nullptr;
+    m_worker = nullptr;
+    m_filesProcessed = 0;
+    m_totalFiles = 0;
 
     ui->progressBar->setValue(0);
+    ui->stop->setEnabled(false);
 
-    connect(t1, &QTimer::timeout, this, &MainWindow::onTimer);
-    connect(t2, &QTimer::timeout, this, &MainWindow::onTimer);
+    connect(m_timer, &QTimer::timeout, this, &MainWindow::onTimer);
 }
 
 MainWindow::~MainWindow()
 {
+    if (m_workerThread && m_workerThread->isRunning()) {
+        m_workerThread->quit();
+        m_workerThread->wait();
+    }
     delete ui;
 }
 
 void MainWindow::on_browseInput_clicked()
 {
-    QString a = QFileDialog::getExistingDirectory(this, "Select Input Directory");
-    if(!a.isEmpty()){
-        ui->inputDir->setText(a);
-        m1 = a;
+    QString dir = QFileDialog::getExistingDirectory(this, "Select Input Directory");
+    if (!dir.isEmpty()) {
+        ui->inputDir->setText(dir);
+        m_inputDir = dir;
     }
 }
 
 void MainWindow::on_browseOutput_clicked()
 {
-    QString a = QFileDialog::getExistingDirectory(this, "Select Output Directory");
-    if(!a.isEmpty()){
-        ui->outputDir->setText(a);
-        m2 = a;
+    QString dir = QFileDialog::getExistingDirectory(this, "Select Output Directory");
+    if (!dir.isEmpty()) {
+        ui->outputDir->setText(dir);
+        m_outputDir = dir;
     }
 }
 
 void MainWindow::on_start_clicked()
 {
-    m1 = ui->inputDir->text();
-    m2 = ui->outputDir->text();
+    m_inputDir = ui->inputDir->text();
+    m_outputDir = ui->outputDir->text();
+    m_mask = ui->mask->text();
 
-    if(m1.isEmpty() || m2.isEmpty()){
+    if (m_inputDir.isEmpty() || m_outputDir.isEmpty()) {
         QMessageBox::warning(this, "Error", "Select input and output directories");
         return;
     }
 
-    QString a = ui->mask->text();
-    if(a.isEmpty()){
+    if (m_mask.isEmpty()) {
         QMessageBox::warning(this, "Error", "Enter file mask");
         return;
     }
 
     bool ok;
-    v1 = ui->xorValue->text().toULongLong(&ok, 16);
-    if(!ok){
+    m_xorValue = ui->xorValue->text().toULongLong(&ok, 16);
+    if (!ok) {
         QMessageBox::warning(this, "Error", "Invalid XOR value (8 bytes hex)");
         return;
     }
 
-    d1 = ui->deleteInput->isChecked();
-    d2 = ui->overwrite->isChecked();
-    r1 = ui->timerMode->isChecked();
-    r2 = ui->renameMode->isChecked();
-    p1 = ui->period->value();
+    m_deleteInput = ui->deleteInput->isChecked();
+    m_overwrite = ui->overwrite->isChecked();
+    m_timerMode = ui->timerMode->isChecked();
+    m_renameMode = ui->renameMode->isChecked();
+    m_period = ui->period->value();
 
-    if(r1){
-        t1->start(p1 * 1000);
+    m_filesProcessed = 0;
+
+    if (m_timerMode) {
+        m_timer->start(m_period * 1000);
     } else {
         onTimer();
     }
@@ -90,8 +93,13 @@ void MainWindow::on_start_clicked()
 
 void MainWindow::on_stop_clicked()
 {
-    t1->stop();
-    t2->stop();
+    m_timer->stop();
+
+    if (m_workerThread && m_workerThread->isRunning()) {
+        m_workerThread->quit();
+        m_workerThread->wait();
+    }
+
     ui->start->setEnabled(true);
     ui->stop->setEnabled(false);
     ui->status->setText("Stopped");
@@ -99,116 +107,80 @@ void MainWindow::on_stop_clicked()
 
 void MainWindow::onTimer()
 {
-    QString a = ui->mask->text();
-    QDir b(m1);
-    QStringList c;
-    c << a;
-    QStringList d = b.entryList(c, QDir::Files);
+    QDir dir(m_inputDir);
+    QStringList filters;
+    filters << m_mask;
+    QStringList files = dir.entryList(filters, QDir::Files);
 
-    for(const QString &e : d){
-        QString f = m1 + "/" + e;
-        processFile(f);
-    }
-}
-
-void MainWindow::processFile(const QString &path)
-{
-    QFileInfo a(path);
-    QString b = a.fileName();
-    QString c = makeName(b);
-    QString d = m2 + "/" + c;
-
-    xorFile(path, d);
-
-    if(d1){
-        QFile::remove(path);
-    }
-
-    ui->status->setText("Processed: " + b);
-}
-
-QString MainWindow::makeName(const QString &orig)
-{
-    if(d2){
-        return orig;
-    }
-
-    if(r2){
-        QFileInfo a(m2 + "/" + orig);
-        if(!a.exists()){
-            return orig;
-        }
-
-        QString b = a.baseName();
-        QString c = a.suffix();
-        QString d;
-        int e = c1;
-        do{
-            d = QString("%1_%2.%3").arg(b).arg(e).arg(c);
-            e++;
-        } while(QFile::exists(m2 + "/" + d));
-        c1 = e;
-        return d;
-    }
-
-    return orig;
-}
-
-void MainWindow::xorFile(const QString &in, const QString &out)
-{
-    QFile a(in);
-    QFile b(out);
-
-    if(!a.open(QIODevice::ReadOnly)){
-        ui->status->setText("Cannot open: " + in);
+    if (files.isEmpty()) {
+        ui->status->setText("No files found");
         return;
     }
 
-    if(b.exists() && !d2){
-        if(!r2){
-            ui->status->setText("Skip exists: " + out);
-            a.close();
-            return;
-        }
-    }
-
-    if(!b.open(QIODevice::WriteOnly)){
-        ui->status->setText("Cannot write: " + out);
-        a.close();
-        return;
-    }
-
-    qint64 f = a.size();
-    qint64 g = 0;
-    const int h = 1024 * 1024;
-    char i[h];
-    quint64 j = v1;
-
-    ui->progressBar->setMaximum(f);
+    m_totalFiles = files.size();
+    m_filesProcessed = 0;
     ui->progressBar->setValue(0);
 
-    while(g < f){
-        qint64 k = qMin((qint64)h, f - g);
-        qint64 l = a.read(i, k);
-        if(l <= 0) break;
+    for (const QString &fileName : files) {
+        QString fullPath = m_inputDir + "/" + fileName;
 
-        for(qint64 m = 0; m < l; m++){
-            i[m] = i[m] ^ ((char*)(&j))[m % 8];
+        if (m_workerThread && m_workerThread->isRunning()) {
+            m_workerThread->quit();
+            m_workerThread->wait();
         }
 
-        b.write(i, l);
-        g += l;
-        ui->progressBar->setValue(g);
-        QCoreApplication::processEvents();
+        m_workerThread = new QThread(this);
+        m_worker = new FileWorker();
+        m_worker->moveToThread(m_workerThread);
+
+        connect(m_workerThread, &QThread::started, m_worker, [=]() {
+            m_worker->processFile(fullPath, m_outputDir, m_xorValue, m_overwrite, m_renameMode, m_deleteInput, m_inputDir);
+        });
+        connect(m_worker, &FileWorker::progressChanged, this, &MainWindow::onProgress);
+        connect(m_worker, &FileWorker::statusChanged, this, &MainWindow::onStatus);
+        connect(m_worker, &FileWorker::fileFinished, this, &MainWindow::onFileFinished);
+        connect(m_worker, &FileWorker::allFinished, this, &MainWindow::onAllFinished);
+        connect(m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
+        connect(m_workerThread, &QThread::finished, m_workerThread, &QObject::deleteLater);
+
+        m_workerThread->start();
+
+        while (m_workerThread->isRunning()) {
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+            if (!m_workerThread->isRunning()) break;
+        }
     }
 
-    a.close();
-    b.close();
-    ui->progressBar->setValue(f);
+    if (!m_timerMode) {
+        ui->start->setEnabled(true);
+        ui->stop->setEnabled(false);
+        ui->status->setText("All files processed");
+    }
 }
 
-void MainWindow::updateProgress(qint64 current, qint64 total)
+void MainWindow::onProgress(qint64 current, qint64 total)
 {
     ui->progressBar->setMaximum(total);
     ui->progressBar->setValue(current);
+}
+
+void MainWindow::onStatus(const QString &message)
+{
+    ui->status->setText(message);
+}
+
+void MainWindow::onFileFinished(const QString &fileName, bool success)
+{
+    Q_UNUSED(fileName);
+    if (success) {
+        m_filesProcessed++;
+    }
+    ui->status->setText(QString("Processed %1 of %2").arg(m_filesProcessed).arg(m_totalFiles));
+}
+
+void MainWindow::onAllFinished()
+{
+    ui->start->setEnabled(true);
+    ui->stop->setEnabled(false);
+    ui->status->setText("Done");
 }
